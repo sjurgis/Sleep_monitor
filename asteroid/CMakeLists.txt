@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(sleeplogd LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(Qt6 REQUIRED COMPONENTS Core Sensors)
+add_executable(sleeplogd logger/sleeplogd.cpp)
+target_link_libraries(sleeplogd Qt6::Core Qt6::Sensors)
+install(TARGETS sleeplogd DESTINATION bin)
