@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sleep</title>
+<style>
+  :root { --bg:#000; --s1:#0d0d0d; --s2:#141414; --line:#1f1f1f; --line2:#2a2a2a; --fg:#e6e6e6; --mut:#8a8a8a; --dim:#5a5a5a;
+          --br:#8fb3d9; --act:#6f7f8f; --wake:#b08a5a; --ev:#c9705f; --art:#4a4a4a; --batt:#9bb59b; --cur:#7a7a9a; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; }
+  a { color: var(--fg); }
+  #app { display:flex; min-height:100vh; }
+  aside { width:250px; flex:none; border-right:1px solid var(--line); background:var(--s1); display:flex; flex-direction:column; position:sticky; top:0; height:100vh; }
+  .brand { padding:18px 16px 10px; font-size:15px; letter-spacing:.04em; color:var(--fg); }
+  .brand small { display:block; color:var(--dim); font-size:11px; letter-spacing:0; margin-top:2px; word-break:break-all; }
+  .actions { display:flex; gap:6px; padding:4px 12px 12px; }
+  button { background:var(--s2); color:var(--mut); border:1px solid var(--line2); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { color:var(--fg); border-color:#3a3a3a; }
+  button.on { color:var(--fg); background:#1c1c1c; }
+  #nights { overflow-y:auto; flex:1; padding:0 8px 12px; }
+  .night { padding:9px 10px; border-radius:7px; cursor:pointer; margin-bottom:2px; border:1px solid transparent; }
+  .night:hover { background:var(--s2); }
+  .night.sel { background:var(--s2); border-color:var(--line2); }
+  .night .d { color:var(--fg); }
+  .night .m { color:var(--dim); font-size:11.5px; display:flex; justify-content:space-between; gap:6px; }
+  .night.partial .d { color:var(--mut); font-style:italic; }
+  main { flex:1; min-width:0; padding:20px 26px 60px; }
+  h1 { font-size:20px; font-weight:500; margin:0 0 2px; }
+  h2 { font-size:13px; font-weight:500; color:var(--mut); margin:26px 0 8px; letter-spacing:.03em; text-transform:uppercase; }
+  .sub { color:var(--dim); margin-bottom:16px; }
+  .tabs { display:flex; gap:6px; margin:0 0 16px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; }
+  .card { background:var(--s1); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .card .k { color:var(--dim); font-size:11px; }
+  .card .v { font-size:20px; font-weight:400; margin-top:2px; font-variant-numeric: tabular-nums; }
+  .card .v small { font-size:12px; color:var(--mut); margin-left:3px; }
+  .card .n { color:var(--dim); font-size:11px; margin-top:2px; }
+  .panel { background:var(--s1); border:1px solid var(--line); border-radius:8px; padding:10px 12px 6px; margin-bottom:10px; position:relative; }
+  .panel .t { display:flex; justify-content:space-between; color:var(--mut); font-size:12px; margin-bottom:4px; }
+  .legend { display:flex; gap:12px; flex-wrap:wrap; color:var(--dim); font-size:11px; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  canvas { width:100%; display:block; cursor:crosshair; }
+  .tip { position:absolute; pointer-events:none; background:#161616; border:1px solid #2c2c2c; border-radius:6px; padding:5px 8px; font-size:11.5px; color:var(--fg); white-space:pre; display:none; z-index:5; box-shadow:0 4px 16px #000a; }
+  .hint { color:var(--dim); font-size:11px; margin:-2px 0 10px; }
+  pre { background:var(--s1); border:1px solid var(--line); border-radius:8px; padding:12px; color:#bdbdbd; font:11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow:auto; max-height:70vh; white-space:pre; }
+  pre .hl { color:#e0c080; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); font-weight:400; }
+  th { color:var(--dim); font-size:11px; }
+  tr.row { cursor:pointer; } tr.row:hover td { background:var(--s1); }
+  .empty { background:var(--s1); border:1px dashed var(--line2); border-radius:10px; padding:26px; color:var(--mut); max-width:720px; }
+  .empty b { color:var(--fg); font-weight:500; }
+  .note { color:var(--dim); font-size:11.5px; margin-top:18px; }
+  .warn { color:#c9a36a; }
+  img.plot { max-width:100%; border:1px solid var(--line); border-radius:8px; filter: invert(0.92) hue-rotate(180deg); }
+  @media (max-width: 760px) { #app { flex-direction:column; } aside { width:auto; height:auto; position:static; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <div class="brand">Sleep<small id="dir"></small></div>
+    <div class="actions">
+      <button id="refresh" title="Re-scan the folder">Refresh</button>
+      <button id="sync" title="Run the Mac sync job (pull from watch over SSH, analyse)">Sync watch</button>
+    </div>
+    <div id="nights"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<script>
+'use strict';
+const $ = (s, el=document) => el.querySelector(s);
+const state = { ov: null, sel: null, tab: 'night', detail: {}, logs: null, charts: [] };
+const C = { br:'#8fb3d9', act:'#6f7f8f', wake:'#b08a5a', ev:'#c9705f', art:'#4a4a4a', batt:'#9bb59b', cur:'#7a7a9a', grid:'#1a1a1a', axis:'#5a5a5a', fg:'#cfcfcf' };
+const ORIENT = { 'face-up':'#8d8d8d', 'face-down':'#4f4f4f', 'side+x':'#6d7f90', 'side-x':'#4b5a68', 'side+y':'#8a7f6d', 'side-y':'#5e564a' };
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmt(v, nd=1, unit='') { return (v === null || v === undefined || Number.isNaN(v)) ? '–' : (typeof v === 'number' ? v.toFixed(nd).replace(/\.0+$/, '') : v) + unit; }
+function dur(h) { if (h === null || h === undefined) return '–'; const m = Math.round(h * 60); return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; }
+function dt(iso) { if (!iso) return '–'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString([], { weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }); }
+function hm(t) { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function hms(t) { const d = new Date(t * 1000); return hm(t) + ':' + String(d.getSeconds()).padStart(2, '0'); }
+
+async function j(url, opt) { const r = await fetch(url, opt); const x = await r.json(); if (!r.ok) throw new Error(x.error || r.status); return x; }
+
+async function loadOverview(keepSel=true) {
+  state.ov = await j('/api/sessions');
+  $('#dir').textContent = state.ov.dir;
+  $('#sync').style.display = state.ov.sync_available ? '' : 'none';
+  const ss = state.ov.sessions;
+  const hsh = keepSel ? '' : decodeURIComponent(location.hash.slice(1));
+  if (hsh === 'overview' || hsh === 'logs') state.tab = hsh;
+  else if (hsh.startsWith('n/') && ss.find(s => s.id === hsh.slice(2))) { state.tab = 'night'; state.sel = hsh.slice(2); }
+  if (!ss.find(s => s.id === state.sel)) state.sel = ss.length ? (ss.find(s => !s.partial) || ss[0]).id : null;
+  renderSidebar();
+  renderMain();
+}
+function renderSidebar() {
+  const ss = state.ov.sessions;
+  let h = '<div class="night' + (state.tab === 'overview' ? ' sel' : '') + '" data-id="__overview"><div class="d">Overview</div><div class="m"><span>' + ss.length + ' session' + (ss.length === 1 ? '' : 's') + '</span></div></div>';
+  h += '<div class="night' + (state.tab === 'logs' ? ' sel' : '') + '" data-id="__logs"><div class="d">Logs</div><div class="m"><span>' + state.ov.logs.map(l => l.name).join(', ') + '</span></div></div>';
+  for (const s of ss) {
+    h += '<div class="night' + (s.partial ? ' partial' : '') + (state.tab === 'night' && s.id === state.sel ? ' sel' : '') + '" data-id="' + esc(s.id) + '">' +
+      '<div class="d">' + esc(dt(s.start)) + '</div><div class="m"><span>' + esc(dur(s.duration_h)) + (s.rei_mean !== null ? ' · REI ' + fmt(s.rei_mean) : '') + '</span><span>' + (s.partial ? 'partial' : s.failed ? 'failed' : s.analysed ? '' : 'raw') + '</span></div></div>';
+  }
+  $('#nights').innerHTML = h;
+  for (const el of document.querySelectorAll('.night')) el.onclick = () => {
+    const id = el.dataset.id;
+    if (id === '__overview') { state.tab = 'overview'; history.replaceState(null, '', '#overview'); } else if (id === '__logs') { state.tab = 'logs'; state.logs = null; history.replaceState(null, '', '#logs'); } else { state.tab = 'night'; state.sel = id; history.replaceState(null, '', '#n/' + encodeURIComponent(id)); }
+    renderSidebar(); renderMain();
+  };
+}
+
+function renderMain() {
+  state.charts.forEach(c => c.destroy()); state.charts = [];
+  if (state.tab === 'logs') return renderLogs();
+  if (state.tab === 'overview' || !state.sel) return renderOverview();
+  return renderNight(state.sel);
+}
+
+function emptyBlock() {
+  const logs = state.ov.logs;
+  return '<div class="empty"><b>No finished sleep sessions in ' + esc(state.ov.dir) + ' yet.</b><br>' +
+    (state.ov.dir_exists ? '' : 'The folder does not exist yet. ') +
+    'Finished recordings (sleep-*.slg) are pulled from the watch by the Mac sync job every 15 minutes while the watch is reachable. ' +
+    (state.ov.counts.partial ? state.ov.counts.partial + ' partial recording(s) found. ' : '') +
+    (logs.length ? 'Logger logs are available under <a href="#" id="gologs">Logs</a> (' + esc(logs.map(l => l.name).join(', ')) + ').' : 'No logger logs synced yet.') + '</div>';
+}
+
+function renderOverview() {
+  const ss = state.ov.sessions;
+  const m = $('#main');
+  let h = '<h1>Overview</h1><div class="sub">' + esc(state.ov.dir) + ' · updated ' + esc(dt(state.ov.generated)) + '</div>';
+  if (!ss.length) { h += emptyBlock(); m.innerHTML = h; const g = $('#gologs'); if (g) g.onclick = e => { e.preventDefault(); state.tab = 'logs'; renderSidebar(); renderMain(); }; return; }
+  const done = ss.filter(s => s.analysed);
+  const avg = k => { const v = done.map(s => s[k]).filter(x => x !== null && x !== undefined); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  h += '<div class="cards">' +
+    card('Nights', ss.length, '', done.length + ' analysed') +
+    card('Avg duration', dur(avg('duration_h'))) +
+    card('Avg REI', fmt(avg('rei_mean')), '/h', 'Hayano mean') +
+    card('Avg breathing', fmt(avg('breathing_median')), 'bpm', 'median per night') + '</div>';
+  if (ss.length > 1 || done.length) {
+    h += '<h2>Trends</h2><div class="panel"><div class="t"><span>Duration, REI and breathing rate per night</span></div><canvas id="trend" height="220"></canvas><div class="tip"></div></div>';
+  }
+  h += '<h2>Sessions</h2><table><tr><th>Start</th><th>Duration</th><th>REI mean</th><th>REI acc / gyro</th><th>Breathing</th><th>Still</th><th>Battery</th><th>Status</th></tr>';
+  for (const s of ss) h += '<tr class="row" data-id="' + esc(s.id) + '"><td>' + esc(dt(s.start)) + '</td><td>' + esc(dur(s.duration_h)) + '</td><td>' + fmt(s.rei_mean) + '</td><td>' + fmt(s.rei_acc) + ' / ' + fmt(s.rei_gyro) + '</td><td>' + fmt(s.breathing_median, 0) + '</td><td>' + (s.still_fraction !== null ? Math.round(s.still_fraction * 100) + '%' : '–') + '</td><td>' + (s.battery_start !== null && s.battery_start !== undefined ? fmt(s.battery_start, 0) + ' → ' + fmt(s.battery_end, 0) + '%' : '–') + '</td><td>' + esc(s.status) + '</td></tr>';
+  h += '</table><div class="note">Screening estimates only (Hayano et al. 2024 wrist REI). Not a medical device or diagnosis.</div>';
+  m.innerHTML = h;
+  for (const tr of document.querySelectorAll('tr.row')) tr.onclick = () => { state.tab = 'night'; state.sel = tr.dataset.id; renderSidebar(); renderMain(); };
+  if ($('#trend')) {
+    const asc = ss.slice().reverse();
+    const labels = asc.map(s => { const d = new Date(s.start); return isNaN(d) ? s.id : (d.getDate() + '/' + (d.getMonth() + 1)); });
+    state.charts.push(trendChart($('#trend'), asc, labels));
+  }
+}
+function card(k, v, unit='', note='') { return '<div class="card"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</div>' + (note ? '<div class="n">' + esc(note) + '</div>' : '') + '</div>'; }
+
+async function renderNight(id) {
+  const m = $('#main');
+  m.innerHTML = '<div class="sub">Loading…</div>';
+  let d = state.detail[id];
+  try { d = await j('/api/session/' + encodeURIComponent(id)); state.detail[id] = d; } catch (e) { m.innerHTML = '<div class="empty">Could not load session: ' + esc(e.message) + '</div>'; return; }
+  if (state.sel !== id || state.tab !== 'night') return;
+  const s = d.summary, a = d.analysis, sm = a ? a.summary : {};
+  let h = '<h1>' + esc(dt(s.start)) + '</h1><div class="sub">' + esc(s.id) + ' · ' + esc(s.status) + (s.end ? ' · ended ' + esc(dt(s.end)) : '') + (s.stop_reason ? ' (' + esc(s.stop_reason) + ')' : '') + '</div>';
+  if (s.partial) h += '<div class="empty" style="margin-bottom:14px"><b>Partial recording.</b> This file is still being written or was interrupted; showing what can be read from it.</div>';
+  if (d.slg && d.slg.error) h += '<div class="sub warn">' + esc(d.slg.error) + '</div>';
+  const b = d.battery || [];
+  const battTxt = b.length ? fmt(b[0][1], 0) + ' → ' + fmt(b[b.length - 1][1], 0) : '–';
+  h += '<div class="cards">' +
+    card('Duration', dur(s.duration_h)) +
+    card('REI mean', fmt(sm.REI_mean_per_h ?? s.rei_mean), '/h', 'Hayano, during stillness') +
+    card('REI accel', fmt(sm.REI_acc_per_h), '/h', sm.REI_acc_all_per_h !== undefined ? 'incl. movement: ' + fmt(sm.REI_acc_all_per_h) : '') +
+    card('REI gyro', fmt(sm.REI_gyro_per_h), '/h', sm.REI_gyro_all_per_h !== undefined ? 'incl. movement: ' + fmt(sm.REI_gyro_all_per_h) : '') +
+    card('Breathing', fmt(sm.breathing_rate_median_bpm, 1), 'bpm', sm.breathing_rate_epochs !== undefined ? sm.breathing_rate_epochs + '/' + sm.breathing_rate_epochs_total + ' epochs usable' : '') +
+    card('Events', a ? (a.events || []).filter(e => e.during_stillness).length : '–', '', a ? (a.events || []).length + ' incl. movement-flagged' : '') +
+    card('Still time', sm.still_fraction !== undefined ? Math.round(sm.still_fraction * 100) : '–', '%') +
+    card('Wake', sm.wake_minutes ?? '–', 'min', sm.minutes ? 'of ' + sm.minutes + ' min' : '') +
+    card('Data gaps', fmt(sm.data_gaps_s, 0), 's') +
+    card('Battery', battTxt, '%', sm.battery_pct_per_h !== null && sm.battery_pct_per_h !== undefined ? fmt(sm.battery_pct_per_h) + ' %/h' : '') +
+    '</div>';
+  if (!a) h += '<div class="sub warn" style="margin-top:12px">No analysis available' + (d.analysis_error ? ': ' + esc(d.analysis_error) : '') + '. Raw recording data is shown below.</div>';
+  else if (d.analysis_source && d.analysis_source.startsWith('computed')) h += '<div class="sub" style="margin-top:12px">Analysis ' + esc(d.analysis_source) + '.</div>';
+
+  const legendEv = '<span class="legend"><span><i style="background:' + C.ev + '"></i>event (still)</span><span><i style="background:' + C.art + '"></i>movement-flagged</span></span>';
+  if (a) {
+    h += '<h2>Breathing rate</h2><div class="panel"><div class="t"><span>Breaths per minute (spectral, per still minute)</span>' + legendEv + '</div><canvas id="c_br" height="170"></canvas><div class="tip"></div></div>';
+    h += '<h2>Activity &amp; sleep/wake</h2><div class="panel"><div class="t"><span>Per-minute activity; amber = wake minute</span>' + legendEv + '</div><canvas id="c_act" height="150"></canvas><div class="tip"></div></div>';
+    h += '<h2>Wrist orientation</h2><div class="panel"><div class="t"><span>Position per minute</span><span class="legend">' + Object.keys(ORIENT).map(k => '<span><i style="background:' + ORIENT[k] + '"></i>' + k + '</span>').join('') + '</span></div><canvas id="c_or" height="70"></canvas><div class="tip"></div></div>';
+  }
+  if (b.length) h += '<h2>Battery</h2><div class="panel"><div class="t"><span>Charge % and current</span><span class="legend"><span><i style="background:' + C.batt + '"></i>battery %</span><span><i style="background:' + C.cur + '"></i>current mA</span></span></div><canvas id="c_bt" height="140"></canvas><div class="tip"></div></div>';
+  if ((d.probes || []).length) h += '<h2>Motion probes</h2><div class="panel"><div class="t"><span>Per-minute motion std (probe summaries in the recording)</span></div><canvas id="c_pr" height="110"></canvas><div class="tip"></div></div>';
+  h += '<div class="hint">Scroll to zoom, drag to pan, double-click to reset. Charts share the time window.</div>';
+  if (a && (a.events || []).length) {
+    h += '<h2>Events</h2><table><tr><th>Time</th><th>Sensor</th><th>Duration</th><th>Drop</th><th>During stillness</th></tr>';
+    for (const e of a.events) h += '<tr><td>' + hms(e.t) + '</td><td>' + esc(e.sensor) + '</td><td>' + fmt(e.dur_s) + ' s</td><td>' + Math.round(e.drop * 100) + '%</td><td>' + (e.during_stillness ? 'yes' : '<span style="color:var(--dim)">no (movement)</span>') + '</td></tr>';
+    h += '</table>';
+  }
+  if (d.has_plot) h += '<h2>Analysis plot</h2><details><summary style="color:var(--mut);cursor:pointer">Show the PNG generated by analyze.py</summary><img class="plot" src="/plot/' + encodeURIComponent(s.id) + '-plot.png" alt="analysis plot"></details>';
+  if (d.summary_txt) h += '<h2>Summary output</h2><details><summary style="color:var(--mut);cursor:pointer">' + esc(s.id) + '-summary.txt</summary><pre>' + esc(d.summary_txt) + '</pre></details>';
+  h += '<div class="note">' + esc(sm.note || 'Screening estimate only. Not a diagnosis.') + '</div>';
+  m.innerHTML = h;
+  buildNightCharts(d);
+}
+
+function buildNightCharts(d) {
+  const a = d.analysis, b = d.battery || [];
+  let t0 = Infinity, t1 = -Infinity;
+  const ext = t => { if (t < t0) t0 = t; if (t > t1) t1 = t; };
+  if (d.slg && d.slg.start) { ext(d.slg.start); ext(d.slg.end || d.slg.start); }
+  if (a) { (a.minutes || []).forEach(x => ext(x.t)); (a.breathing_rate || []).forEach(x => ext(x.t)); }
+  b.forEach(x => ext(x[0])); (d.probes || []).forEach(x => { if (!x[4]) ext(x[0]); });
+  if (!isFinite(t0)) (d.probes || []).forEach(x => ext(x[0]));
+  if (!isFinite(t0)) return;
+  if (t1 - t0 < 60) t1 = t0 + 60;
+  const group = { t0: t0 - 60, t1: t1 + 60, v0: t0 - 60, v1: t1 + 60, members: [] };
+  const events = a ? (a.events || []) : [];
+  const drawEvents = (ctx, X, top, bot) => {
+    for (const e of events) {
+      ctx.fillStyle = e.during_stillness ? 'rgba(201,112,95,0.28)' : 'rgba(120,120,120,0.18)';
+      const x0 = X(e.t), x1 = X(e.t + (e.dur_s || 10));
+      ctx.fillRect(x0, top, Math.max(1.5, x1 - x0), bot - top);
+    }
+  };
+  const add = (sel, spec) => { const cv = $(sel); if (cv) { const c = new TimeChart(cv, group, spec); group.members.push(c); state.charts.push(c); } };
+  if (a) {
+    const br = a.breathing_rate || [];
+    add('#c_br', { ymin: 0, ymax: Math.max(30, ...br.map(p => p.bpm)) * 1.05, ylabel: 'bpm', bg: drawEvents,
+      draw(ctx, X, Y) {
+        ctx.lineWidth = 1.2; let started = false; ctx.beginPath();
+        for (const p of br) { const good = p.quality > 0.15; if (!good) { started = false; continue; } const x = X(p.t), y = Y(p.bpm); if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); }
+        ctx.strokeStyle = C.br; ctx.stroke();
+        for (const p of br) { ctx.fillStyle = p.quality > 0.15 ? C.br : '#3a3a3a'; ctx.beginPath(); ctx.arc(X(p.t), Y(p.bpm), 2, 0, 7); ctx.fill(); }
+      },
+      tip(t) { const p = nearest(br, t, x => x.t); const ev = events.filter(e => t >= e.t - 30 && t <= e.t + e.dur_s + 30); let s = hms(t); if (p) s += '\n' + p.bpm.toFixed(1) + ' bpm · quality ' + p.quality.toFixed(2) + (p.quality > 0.15 ? '' : ' (low)'); for (const e of ev) s += '\n' + e.sensor + ' event ' + e.dur_s + ' s, drop ' + Math.round(e.drop * 100) + '%' + (e.during_stillness ? '' : ' (movement)'); return s; } });
+    const mins = a.minutes || [];
+    add('#c_act', { ymin: 0, ymax: Math.max(0.05, ...mins.map(p => p.activity)) * 1.05, ylabel: '', bg: drawEvents,
+      draw(ctx, X, Y, W) {
+        const w = Math.max(1, Math.abs(X(60) - X(0)) - 0.5);
+        for (const p of mins) { ctx.fillStyle = p.wake ? C.wake : C.act; const y = Y(p.activity); ctx.fillRect(X(p.t), y, w, Y(0) - y); }
+      },
+      tip(t) { const p = nearest(mins, t + 30, x => x.t + 30); let s = hm(t); if (p && Math.abs(p.t - t) < 90) s += '\nactivity ' + p.activity.toFixed(3) + (p.wake ? ' · wake' : ' · still') + '\n' + p.orientation; return s; } });
+    add('#c_or', { ymin: 0, ymax: 1, noY: true,
+      draw(ctx, X, Y) {
+        const w = Math.max(1, Math.abs(X(60) - X(0)));
+        for (const p of mins) { ctx.fillStyle = ORIENT[p.orientation] || '#666'; ctx.fillRect(X(p.t), Y(1) + 4, w, Y(0) - Y(1) - 8); }
+      },
+      tip(t) { const p = nearest(mins, t + 30, x => x.t + 30); return hm(t) + (p && Math.abs(p.t - t) < 90 ? '\n' + p.orientation : ''); } });
+  }
+  if (b.length) {
+    const curMax = Math.max(10, ...b.map(p => Math.abs(p[2] || 0)));
+    add('#c_bt', { ymin: 0, ymax: 100, ylabel: '%',
+      draw(ctx, X, Y) {
+        ctx.strokeStyle = C.cur; ctx.lineWidth = 1; ctx.beginPath();
+        b.forEach((p, i) => { const y = Y(Math.abs(p[2] || 0) / curMax * 100); i ? ctx.lineTo(X(p[0]), y) : ctx.moveTo(X(p[0]), y); }); ctx.stroke();
+        ctx.strokeStyle = C.batt; ctx.lineWidth = 1.6; ctx.beginPath();
+        b.forEach((p, i) => { i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])); }); ctx.stroke();
+      },
+      tip(t) { const p = nearest(b, t, x => x[0]); return p ? hms(p[0]) + '\nbattery ' + p[1] + '%\ncurrent ' + p[2] + ' mA' + (p[3] !== null ? '\naccel samples/min ' + p[3] : '') : hms(t); } });
+  }
+  if ((d.probes || []).length) {
+    const pr = d.probes;
+    add('#c_pr', { ymin: 0, ymax: Math.max(0.1, ...pr.map(p => p[1] || 0)) * 1.05,
+      draw(ctx, X, Y) { const w = Math.max(1.5, Math.abs(X(50) - X(0))); for (const p of pr) { ctx.fillStyle = p[4] ? '#3d4a55' : C.act; const y = Y(Math.max(0, p[1] || 0)); ctx.fillRect(X(p[0]) - w / 2, y, w, Y(0) - y); } },
+      tip(t) { const p = nearest(pr, t, x => x[0]); return p ? hms(p[0]) + '\nmotion std ' + p[1] + '\nsteps ' + p[2] + ' · tilt ' + p[3] + '°' + (p[4] ? '\npre-roll probe' : '') : hms(t); } });
+  }
+}
+function nearest(arr, t, f) { let best = null, bd = Infinity; for (const p of arr) { const dd = Math.abs(f(p) - t); if (dd < bd) { bd = dd; best = p; } } return best; }
+
+class TimeChart {
+  constructor(cv, group, spec) {
+    this.cv = cv; this.g = group; this.s = spec; this.tip = cv.parentElement.querySelector('.tip');
+    this.pad = { l: 40, r: 10, t: 8, b: 20 };
+    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(cv);
+    this.on = {};
+    const addL = (ev, fn, opt) => { cv.addEventListener(ev, fn, opt); this.on[ev] = [fn, opt]; };
+    addL('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(); const f = (e.clientX - r.left - this.pad.l) / this.pw(); const t = this.g.v0 + f * (this.g.v1 - this.g.v0); const k = Math.exp(e.deltaY * 0.0015); let span = (this.g.v1 - this.g.v0) * k; span = Math.max(60, Math.min(span, this.g.t1 - this.g.t0)); let v0 = t - f * span; this.setView(v0, v0 + span); }, { passive: false });
+    addL('mousedown', e => { this.drag = { x: e.clientX, v0: this.g.v0, v1: this.g.v1 }; });
+    this.mv = e => { if (!this.drag) return; const dt = (e.clientX - this.drag.x) / this.pw() * (this.drag.v1 - this.drag.v0); this.setView(this.drag.v0 - dt, this.drag.v1 - dt); };
+    this.mu = () => { this.drag = null; };
+    window.addEventListener('mousemove', this.mv); window.addEventListener('mouseup', this.mu);
+    addL('dblclick', () => this.setView(this.g.t0, this.g.t1));
+    addL('mousemove', e => this.hover(e));
+    addL('mouseleave', () => { this.hx = null; this.tip.style.display = 'none'; this.draw(); });
+    this.draw();
+  }
+  destroy() { this.ro.disconnect(); window.removeEventListener('mousemove', this.mv); window.removeEventListener('mouseup', this.mu); }
+  pw() { return this.cv.clientWidth - this.pad.l - this.pad.r; }
+  setView(v0, v1) { const span = v1 - v0; if (v0 < this.g.t0) { v0 = this.g.t0; v1 = v0 + span; } if (v1 > this.g.t1) { v1 = this.g.t1; v0 = v1 - span; } this.g.v0 = Math.max(v0, this.g.t0); this.g.v1 = Math.min(v1, this.g.t1); this.g.members.forEach(c => c.draw()); }
+  draw() {
+    const cv = this.cv, dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = parseInt(cv.getAttribute('height')) || 150;
+    if (!W) return;
+    cv.style.height = H + 'px'; cv.width = W * dpr; cv.height = H * dpr;
+    const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const p = this.pad, top = p.t, bot = H - p.b, left = p.l, right = W - p.r;
+    const X = t => left + (t - this.g.v0) / (this.g.v1 - this.g.v0) * (right - left);
+    const Y = v => bot - (v - this.s.ymin) / (this.s.ymax - this.s.ymin || 1) * (bot - top);
+    this.X = X;
+    ctx.save(); ctx.beginPath(); ctx.rect(left, 0, right - left, H); ctx.clip();
+    if (this.s.bg) this.s.bg(ctx, X, top, bot);
+    ctx.restore();
+    // y grid
+    ctx.font = '10px -apple-system, sans-serif'; ctx.fillStyle = C.axis; ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+    if (!this.s.noY) for (let i = 0; i <= 3; i++) { const v = this.s.ymin + (this.s.ymax - this.s.ymin) * i / 3; const y = Math.round(Y(v)) + .5; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''), left - 5, y + 3); }
+    // x ticks
+    const span = this.g.v1 - this.g.v0; const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200]; const step = steps.find(s => span / s <= Math.max(3, (right - left) / 70)) || 7200;
+    const d = new Date(this.g.v0 * 1000); d.setSeconds(0, 0); let t = Math.ceil(d.getTime() / 1000 / step) * step;
+    ctx.textAlign = 'center';
+    for (; t <= this.g.v1; t += step) { const x = Math.round(X(t)) + .5; if (x < left || x > right) continue; ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bot); ctx.stroke(); ctx.fillStyle = C.axis; ctx.fillText(hm(t), x, H - 6); }
+    ctx.save(); ctx.beginPath(); ctx.rect(left, 0, right - left, H); ctx.clip();
+    this.s.draw(ctx, X, Y, W);
+    if (this.hx !== null && this.hx !== undefined) { ctx.strokeStyle = '#3a3a3a'; ctx.beginPath(); ctx.moveTo(this.hx + .5, top); ctx.lineTo(this.hx + .5, bot); ctx.stroke(); }
+    ctx.restore();
+  }
+  hover(e) {
+    const r = this.cv.getBoundingClientRect(); const x = e.clientX - r.left;
+    if (x < this.pad.l || x > this.cv.clientWidth - this.pad.r) { this.tip.style.display = 'none'; return; }
+    this.hx = x; const t = this.g.v0 + (x - this.pad.l) / this.pw() * (this.g.v1 - this.g.v0);
+    if (this.s.tip) { this.tip.textContent = this.s.tip(t); this.tip.style.display = 'block'; const pw = this.cv.parentElement.clientWidth; let lx = x + 14; if (lx + this.tip.offsetWidth > pw - 4) lx = x - this.tip.offsetWidth - 14; this.tip.style.left = lx + 'px'; this.tip.style.top = (e.clientY - r.top + this.cv.offsetTop - 10) + 'px'; }
+    this.draw();
+  }
+}
+
+function trendChart(cv, ss, labels) {
+  const obj = { destroy() { this.ro.disconnect(); } };
+  const draw = () => {
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220; cv.style.height = H + 'px'; cv.width = W * dpr; cv.height = H * dpr;
+    const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const L = 40, R = 10, T = 10, B = 22, n = ss.length, bw = (W - L - R) / Math.max(n, 1);
+    const maxH = Math.max(8, ...ss.map(s => s.duration_h || 0));
+    ctx.font = '10px -apple-system, sans-serif';
+    ss.forEach((s, i) => {
+      const x = L + i * bw; const hgt = (s.duration_h || 0) / maxH * (H - T - B);
+      ctx.fillStyle = '#232b33'; ctx.fillRect(x + bw * 0.2, H - B - hgt, bw * 0.6, hgt);
+      ctx.fillStyle = C.axis; ctx.textAlign = 'center'; if (n <= 14 || i % Math.ceil(n / 14) === 0) ctx.fillText(labels[i], x + bw / 2, H - 7);
+    });
+    const line = (key, max, col) => { ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.beginPath(); let st = false; ss.forEach((s, i) => { const v = s[key]; if (v === null || v === undefined) { st = false; return; } const x = L + i * bw + bw / 2, y = H - B - v / max * (H - T - B); st ? ctx.lineTo(x, y) : ctx.moveTo(x, y); st = true; }); ctx.stroke(); ss.forEach((s, i) => { const v = s[key]; if (v === null || v === undefined) return; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(L + i * bw + bw / 2, H - B - v / max * (H - T - B), 2.5, 0, 7); ctx.fill(); }); };
+    line('rei_mean', Math.max(20, ...ss.map(s => s.rei_mean || 0)), C.ev);
+    line('breathing_median', 40, C.br);
+    ctx.fillStyle = C.axis; ctx.textAlign = 'right'; ctx.fillText(maxH.toFixed(0) + 'h', L - 5, T + 8); ctx.fillText('0', L - 5, H - B);
+  };
+  obj.ro = new ResizeObserver(draw); obj.ro.observe(cv); draw();
+  cv.parentElement.querySelector('.t').insertAdjacentHTML('beforeend', '<span class="legend"><span><i style="background:#232b33"></i>duration</span><span><i style="background:' + C.ev + '"></i>REI mean (0–20/h)</span><span><i style="background:' + C.br + '"></i>breathing (0–40 bpm)</span></span>');
+  return obj;
+}
+
+async function renderLogs() {
+  const m = $('#main');
+  m.innerHTML = '<div class="sub">Loading…</div>';
+  try { state.logs = await j('/api/logs'); } catch (e) { m.innerHTML = '<div class="empty">Could not load logs: ' + esc(e.message) + '</div>'; return; }
+  const logs = state.logs.logs;
+  let h = '<h1>Logs</h1><div class="sub">Logger event log, status and Mac sync logs from ' + esc(state.ov.dir) + '</div>';
+  if (!logs.length) { h += '<div class="empty">No log files found yet. The Mac sync copies the watch\'s events.log to watch-events.log.</div>'; m.innerHTML = h; return; }
+  h += '<div class="tabs">' + logs.map((l, i) => '<button data-i="' + i + '"' + (i === 0 ? ' class="on"' : '') + '>' + esc(l.name) + '</button>').join('') + '</div><div id="logmeta" class="sub"></div><pre id="logtext"></pre>';
+  m.innerHTML = h;
+  const show = i => {
+    const l = logs[i];
+    $('#logmeta').textContent = l.size + ' bytes · modified ' + dt(l.mtime);
+    const lines = (l.text || '').split('\n');
+    $('#logtext').innerHTML = lines.map(x => { const e = esc(x); return /onset|session|recover|charger|start|stop|fail|error|wake/i.test(x) && !/ probe /.test(x) ? '<span class="hl">' + e + '</span>' : e; }).join('\n');
+    $('#logtext').scrollTop = $('#logtext').scrollHeight;
+    document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', +b.dataset.i === i));
+  };
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => show(+b.dataset.i));
+  show(0);
+}
+
+$('#refresh').onclick = async () => { state.detail = {}; state.logs = null; await loadOverview(); };
+$('#sync').onclick = async () => { const b = $('#sync'); b.disabled = true; b.textContent = 'Syncing…'; try { const r = await j('/api/sync', { method: 'POST' }); b.textContent = r.ok ? 'Synced' : 'Sync failed'; } catch (e) { b.textContent = 'Sync failed'; } state.detail = {}; state.logs = null; await loadOverview(); setTimeout(() => { b.textContent = 'Sync watch'; b.disabled = false; }, 2500); };
+window.addEventListener('hashchange', () => loadOverview().catch(() => {}));
+loadOverview(false).catch(e => { $('#main').innerHTML = '<div class="empty">Could not load: ' + esc(e.message) + '</div>'; });
+setInterval(() => { if (!document.hidden) loadOverview().catch(() => {}); }, 60000);
+</script>
+</body>
+</html>

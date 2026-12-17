@@ -62,3 +62,9 @@ The Mac sync builds `last_result.json` (`analysis/make_last_result.py`) and push
 Built as a plain Qt 6 Quick executable (QQuickView, like AsteroidApp) using `org.asteroid.controls` from the watch;
 launcher entry `/usr/share/applications/asteroid-sleep.desktop`, icon `/usr/share/icons/asteroid/asteroid-sleep.svg` (dark grey moon).
 `tools/install-watch.sh` installs the logger and the app in one run.
+
+## Local web viewer (Mac)
+
+    bash asteroid/web/install-web.sh
+
+installs a launchd user agent (com.asteroid.sleeplog-web) that serves a dark, offline viewer for ~/SleepLogs at http://127.0.0.1:8766 (port 8765 is avoided because another local app uses it). See asteroid/web/README.md.

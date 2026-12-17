@@ -26,3 +26,5 @@ EOF
 launchctl bootout gui/$(id -u)/com.asteroid.sleeplog-sync 2>/dev/null || true
 launchctl bootstrap gui/$(id -u) "$PL"
 echo "installed: sessions, plots and summaries land in ~/SleepLogs (log: ~/SleepLogs/sync.log)"
+# local web viewer for ~/SleepLogs (http://127.0.0.1:8765), optional
+[ -f "$SRC/web/install-web.sh" ] && bash "$SRC/web/install-web.sh"
