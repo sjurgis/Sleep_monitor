@@ -178,8 +178,9 @@ int main(int argc, char *argv[]) {
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setColor(Qt::black);
     view.setSource(QUrl(QStringLiteral("qrc:/SleepMonitor/main.qml")));
+    view.setFlags(Qt::FramelessWindowHint);
     view.resize(app.primaryScreen()->size());
-    view.show();
+    view.showFullScreen();
     QObject::connect(view.engine(), &QQmlEngine::quit, &app, &QCoreApplication::quit);
     if (view.status() == QQuickView::Error) return 1;
     return app.exec();

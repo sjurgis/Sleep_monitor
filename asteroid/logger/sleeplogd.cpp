@@ -12,8 +12,10 @@
 //              wakelock for probe_len_s, sample the accelerometer + step counter, release. Between probes the
 //              watch suspends normally.
 //   LOGGING  : entered when the last onset_min minutes of probes are all "still" (and not a table-like
-//              noise-floor signal). Holds a wakelock, logs accel+gyro at full rate, writes the earlier probe
-//              snippets as pre-roll. Leaves on charger, sustained activity, or max session length.
+//              noise-floor signal). Holds a wakelock, enters Night Mode (disables AOD, tilt-to-wake,
+//              double-tap-to-wake, WiFi, BT, caps CPU to 1 core @ 800 MHz), logs accel+gyro at full rate,
+//              writes the earlier probe snippets as pre-roll. Leaves on charger, sustained activity, or max
+//              session length, restoring all Night Mode settings (also crash-safe restored on startup).
 //
 // File format (little endian), SLG v2:
 //   header 64 B: "SLG1" | uint32 version=2 | int64 start_epoch_us | 48 B zero
@@ -34,6 +36,8 @@
 #include <QDateTime>
 #include <QSocketNotifier>
 #include <QElapsedTimer>
+#include <QProcess>
+#include <QMap>
 #include <deque>
 #include <vector>
 #include <cmath>
@@ -56,6 +60,13 @@ static void onSignal(int) { char a = 1; (void)!::write(sigFd[0], &a, 1); }
 static int64_t nowUs() { timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return int64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000; }
 static QString readSys(const QString &p) { QFile f(p); if (!f.open(QIODevice::ReadOnly)) return {}; return QString::fromLatin1(f.readAll()).trimmed(); }
 static bool writeSys(const char *p, const char *v) { QFile f(p); if (!f.open(QIODevice::WriteOnly)) return false; return f.write(v) > 0; }
+static bool writeSysQ(const QString &p, const QString &v) { QFile f(p); if (!f.open(QIODevice::WriteOnly)) return false; return f.write(v.toLatin1()) > 0; }
+static QString runCmd(const QString &prog, const QStringList &args, int timeoutMs = 8000) {
+    QProcess p; p.setProcessChannelMode(QProcess::MergedChannels);
+    p.start(prog, args);
+    if (!p.waitForFinished(timeoutMs)) { p.kill(); p.waitForFinished(1000); }
+    return QString::fromUtf8(p.readAllStandardOutput());
+}
 static QByteArray pickBackend(const QByteArray &type) {
     const auto ids = QSensor::sensorsForType(type);
     for (const auto &id : ids) if (id.contains("sensorfw")) return id;
@@ -74,7 +85,8 @@ static bool onCharger() {
 
 struct Cfg {
     QString dir = "/home/ceres/sleeplog";
-    int rate = 50;                 // requested full-rate Hz (accel+gyro)
+    int rate = 25;                 // requested full-rate Hz (accel+gyro)
+    bool gyro = true;              // log gyroscope alongside accelerometer
     int probeIntervalS = 60;       // IDLE probe period
     int probeLenS = 5;             // IDLE probe length
     int onsetMinNight = 15;        // minutes of stillness to start logging, 21:00-09:00
@@ -91,16 +103,22 @@ struct Cfg {
     int maxSessionH = 16;
     int keepFiles = 40;            // retention: newest N session files ...
     qint64 maxDirMB = 1500;        // ... and total size cap
+    bool nightMode = true;         // disable AOD + tilt/doubletap wake during LOGGING
+    bool nightWifiOff = true;      // disable WiFi during LOGGING (~43 mA saved)
+    bool nightBtOff = true;        // disable Bluetooth during LOGGING (~11 mA saved)
+    bool nightCpuLow = true;       // cap CPU to 800 MHz + offline cpu1 during LOGGING
     bool ignoreCharger = false;    // testing only
 };
 static void loadCfg(Cfg &c, const QString &path) {
     QFile f(path); if (!f.open(QIODevice::ReadOnly)) return;
     for (QByteArray line : f.readAll().split('\n')) {
-        line = line.trimmed(); if (line.isEmpty() || line.startsWith('#')) continue;
+        int hash = line.indexOf('#'); if (hash >= 0) line = line.left(hash);
+        line = line.trimmed(); if (line.isEmpty()) continue;
         int eq = line.indexOf('='); if (eq < 0) continue;
         QByteArray k = line.left(eq).trimmed(), v = line.mid(eq + 1).trimmed();
         if (k == "dir") c.dir = QString::fromUtf8(v);
         else if (k == "rate") c.rate = v.toInt();
+        else if (k == "gyro") c.gyro = v.toInt() != 0;
         else if (k == "probe_interval_s") c.probeIntervalS = v.toInt();
         else if (k == "probe_len_s") c.probeLenS = v.toInt();
         else if (k == "onset_min_night") c.onsetMinNight = v.toInt();
@@ -117,6 +135,10 @@ static void loadCfg(Cfg &c, const QString &path) {
         else if (k == "max_session_h") c.maxSessionH = v.toInt();
         else if (k == "keep_files") c.keepFiles = v.toInt();
         else if (k == "max_dir_mb") c.maxDirMB = v.toLongLong();
+        else if (k == "night_mode") c.nightMode = v.toInt() != 0;
+        else if (k == "night_wifi_off") c.nightWifiOff = v.toInt() != 0;
+        else if (k == "night_bt_off") c.nightBtOff = v.toInt() != 0;
+        else if (k == "night_cpu_low") c.nightCpuLow = v.toInt() != 0;
         else if (k == "ignore_charger") c.ignoreCharger = v.toInt() != 0;
     }
 }
@@ -163,6 +185,119 @@ public:
         const char *names[] = {"charging", "idle", "probing", "logging"};
         QString s = QString("state=%1\nupdated=%2\nprobes_in_history=%3\nbattery=%4\nsession=%5\n").arg(names[st]).arg(QDateTime::currentDateTime().toString(Qt::ISODate)).arg(hist.size()).arg(batt()).arg(st == LOGGING ? partPath : QString());
         f.write(s.toUtf8());
+    }
+
+    QString nightStatePath() const { return c.dir + "/.night_state"; }
+
+    static QString parseMceField(const QString &mceOut, const QString &prefix, const QString &fallback) {
+        for (const QString &line : mceOut.split('\n')) {
+            if (line.trimmed().startsWith(prefix)) {
+                int col = line.indexOf(':');
+                if (col >= 0) {
+                    QString val = line.mid(col + 1).trimmed().section(' ', 0, 0);
+                    if (!val.isEmpty()) return val;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    static int parseConnmanPowered(const QString &techOut, const QString &techPath, int fallback) {
+        bool inSec = false;
+        for (const QString &raw : techOut.split('\n')) {
+            QString l = raw.trimmed();
+            if (l.startsWith("/net/connman/technology/")) { inSec = (l == techPath); continue; }
+            if (inSec && l.startsWith("Powered = ")) return l.endsWith("True") ? 1 : 0;
+        }
+        return fallback;
+    }
+
+    void enterNightMode() {
+        if (!c.nightMode) return;
+        const QString sp = nightStatePath();
+        if (QFile::exists(sp)) return; // already in night mode; keep original saved values
+
+        const QString mceOut = runCmd("/usr/sbin/mcetool", {});
+        const QString lpm = parseMceField(mceOut, "Use low power mode:", "enabled");
+        const QString wrist = parseMceField(mceOut, "Wrist tilt gesture detection:", "enabled");
+        const QString dt = parseMceField(mceOut, "Double-tap wakeup policy:", "proximity");
+
+        const QString techOut = runCmd("/usr/bin/connmanctl", {"technologies"});
+        const int wifi = parseConnmanPowered(techOut, "/net/connman/technology/wifi", 1);
+        const int bt = parseConnmanPowered(techOut, "/net/connman/technology/bluetooth", 1);
+
+        QString cpu1 = readSys("/sys/devices/system/cpu/cpu1/online");
+        if (cpu1.isEmpty()) cpu1 = "1";
+        QString maxFreq = readSys("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq");
+        if (maxFreq.isEmpty()) maxFreq = "1094400";
+
+        // Persist saved state atomically before modifying anything
+        const QString tmp = sp + ".tmp";
+        QFile f(tmp);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QString body = QString("lpm=%1\nwrist=%2\ndoubletap=%3\nwifi=%4\nbt=%5\ncpu1=%6\nmax_freq=%7\n")
+                               .arg(lpm, wrist, dt).arg(wifi).arg(bt).arg(cpu1, maxFreq);
+            f.write(body.toUtf8());
+            f.flush();
+            fsync(f.handle());
+            f.close();
+            QFile::rename(tmp, sp);
+        }
+
+        runCmd("/usr/sbin/mcetool", {"--set-low-power-mode=disabled"});
+        runCmd("/usr/sbin/mcetool", {"--set-wrist-gesture-detection=disabled"});
+        runCmd("/usr/sbin/mcetool", {"--set-doubletap-wakeup=never"});
+        if (c.nightWifiOff && wifi) runCmd("/usr/bin/connmanctl", {"disable", "wifi"});
+        if (c.nightBtOff && bt) runCmd("/usr/bin/connmanctl", {"disable", "bluetooth"});
+        if (c.nightCpuLow) {
+            const QString minFreq = readSys("/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq");
+            if (!minFreq.isEmpty()) writeSysQ("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", minFreq);
+            writeSys("/sys/devices/system/cpu/cpu1/online", "0");
+        }
+        ev(QString("night mode ON (saved lpm=%1 wrist=%2 dt=%3 wifi=%4 bt=%5 cpu1=%6 maxf=%7)")
+               .arg(lpm, wrist, dt).arg(wifi).arg(bt).arg(cpu1, maxFreq));
+    }
+
+    void leaveNightMode(const QString &reason = QString()) {
+        const QString sp = nightStatePath();
+        if (!QFile::exists(sp)) return;
+
+        QMap<QString, QString> m;
+        QFile f(sp);
+        if (f.open(QIODevice::ReadOnly)) {
+            for (const QByteArray &l : f.readAll().split('\n')) {
+                int eq = l.indexOf('=');
+                if (eq > 0) m[QString::fromUtf8(l.left(eq)).trimmed()] = QString::fromUtf8(l.mid(eq + 1)).trimmed();
+            }
+            f.close();
+        }
+
+        const QString maxFreq = m.value("max_freq", "1094400");
+        const QString cpu1 = m.value("cpu1", "1");
+        const QString lpm = m.value("lpm", "enabled");
+        const QString wrist = m.value("wrist", "enabled");
+        const QString dt = m.value("doubletap", "proximity");
+        const int wifi = m.value("wifi", "1").toInt();
+        const int bt = m.value("bt", "1").toInt();
+
+        // Restore CPU first so subsequent calls run at full speed
+        writeSysQ("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", maxFreq);
+        writeSysQ("/sys/devices/system/cpu/cpu1/online", cpu1);
+
+        runCmd("/usr/sbin/mcetool", {"--set-low-power-mode=" + lpm});
+        runCmd("/usr/sbin/mcetool", {"--set-wrist-gesture-detection=" + wrist});
+        runCmd("/usr/sbin/mcetool", {"--set-doubletap-wakeup=" + dt});
+
+        if (wifi) {
+            runCmd("/usr/bin/connmanctl", {"enable", "wifi"});
+            // Restart adbd if active so TCP ADB doesn't stay stuck offline after wlan0 bounce
+            runCmd("/bin/systemctl", {"--no-block", "try-restart", "android-tools-adbd.service"}, 3000);
+        }
+        if (bt) runCmd("/usr/bin/connmanctl", {"enable", "bluetooth"});
+
+        QFile::remove(sp);
+        ev(QString("night mode OFF%1 (restored lpm=%2 wrist=%3 dt=%4 wifi=%5 bt=%6 cpu1=%7 maxf=%8)")
+               .arg(reason.isEmpty() ? QString() : " [" + reason + "]", lpm, wrist, dt).arg(wifi).arg(bt).arg(cpu1, maxFreq));
     }
 
     void setup() {
@@ -232,13 +367,15 @@ public:
     void startSession() {
         writeSys("/sys/power/wake_lock", "sleeplogd");
         writeSys("/sys/power/wake_unlock", "sleeplogd_probe");
+        enterNightMode();
         QDir().mkpath(c.dir);
         partPath = c.dir + "/sleep-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".slg.part";
         openFile(partPath);
         for (auto &p : hist) { for (auto &s : p.s) put(1, s.x, s.y, s.z, s.t, 1); put(5, p.std, p.steps, p.tilt, p.t, 1); }
         put(4, 1, 0, 0); battRec();
         sessionStart = nowUs(); activeHist.clear(); minuteAcc.clear(); minuteStepsStart = steps();
-        acc.setDataRate(c.rate); gyr.setDataRate(c.rate); acc.start(); gyr.start();
+        acc.setDataRate(c.rate); acc.start();
+        if (c.gyro) { gyr.setDataRate(c.rate); gyr.start(); }
         st = LOGGING; ev("sleep onset -> logging " + partPath + " (" + batt() + ")");
         flushTimer.start();
     }
@@ -267,8 +404,10 @@ public:
         QString fin = partPath.left(partPath.size() - 5);
         QFile::rename(partPath, fin);
         if (passwd *pw = getpwnam("ceres")) { chown(QFile::encodeName(fin).constData(), pw->pw_uid, pw->pw_gid); }
-        const char *why[] = {"", "charger", "sustained activity", "max length"};
-        ev(QString("session end (%1) -> %2, %3 MB (%4)").arg(why[reason]).arg(fin).arg(QFileInfo(fin).size() / 1048576.0, 0, 'f', 1).arg(batt()));
+        const char *why[] = {"", "charger", "sustained activity", "max length", "daemon stopped"};
+        const char *w = (reason >= 0 && reason <= 4) ? why[reason] : "unknown";
+        ev(QString("session end (%1) -> %2, %3 MB (%4)").arg(w).arg(fin).arg(QFileInfo(fin).size() / 1048576.0, 0, 'f', 1).arg(batt()));
+        leaveNightMode(w);
         hist.clear(); st = (!c.ignoreCharger && onCharger()) ? CHARGING : IDLE;
         writeSys("/sys/power/wake_unlock", "sleeplogd");
         retention();
@@ -284,7 +423,10 @@ public:
     }
     void shutdown() {
         if (st == LOGGING) stopSession(4);
-        else if (st == PROBING) { acc.stop(); writeSys("/sys/power/wake_unlock", "sleeplogd_probe"); }
+        else {
+            if (st == PROBING) { acc.stop(); writeSys("/sys/power/wake_unlock", "sleeplogd_probe"); }
+            leaveNightMode("shutdown");
+        }
         ev("daemon stopped");
     }
 };
@@ -292,7 +434,9 @@ public:
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     Daemon d; d.setup();
-    QString outPath; int durationS = 0; bool autoMode = false, wakelock = false, gyro = true; QString cfgPath = "/etc/sleeplogd.conf";
+    QString outPath; int durationS = 0; bool autoMode = false, wakelock = false, gyro = true;
+    bool nightOnCmd = false, nightOffCmd = false;
+    QString cfgPath = "/etc/sleeplogd.conf";
     const QStringList a = app.arguments();
     for (int i = 1; i < a.size(); ++i) {
         if (a[i] == "--auto") autoMode = true;
@@ -302,7 +446,15 @@ int main(int argc, char **argv) {
         else if (a[i] == "-d" && i + 1 < a.size()) durationS = a[++i].toInt();
         else if (a[i] == "--wakelock") wakelock = true;
         else if (a[i] == "--no-gyro") gyro = false;
-        else { fprintf(stderr, "usage: sleeplogd --auto [-c conf] | -o file -d secs [-r hz] [--wakelock] [--no-gyro]\n"); return 2; }
+        else if (a[i] == "--night-on") nightOnCmd = true;
+        else if (a[i] == "--night-off") nightOffCmd = true;
+        else { fprintf(stderr, "usage: sleeplogd --auto [-c conf] | -o file -d secs [-r hz] [--wakelock] [--no-gyro] | --night-on | --night-off\n"); return 2; }
+    }
+    if (nightOnCmd || nightOffCmd) {
+        loadCfg(d.c, cfgPath); QDir().mkpath(d.c.dir);
+        d.events.setFileName(d.c.dir + "/events.log"); d.events.open(QIODevice::Append);
+        if (nightOnCmd) d.enterNightMode(); else d.leaveNightMode("manual");
+        return 0;
     }
     socketpair(AF_UNIX, SOCK_STREAM, 0, sigFd);
     QSocketNotifier sn(sigFd[1], QSocketNotifier::Read);
@@ -314,10 +466,12 @@ int main(int argc, char **argv) {
         loadCfg(d.c, cfgPath); QDir().mkpath(d.c.dir);
         if (passwd *pw = getpwnam("ceres")) chown(QFile::encodeName(d.c.dir).constData(), pw->pw_uid, pw->pw_gid);
         d.events.setFileName(d.c.dir + "/events.log"); d.events.open(QIODevice::Append);
+        // crash-safe restore if previous run died in Night Mode
+        d.leaveNightMode("startup recovery");
         // recover a session interrupted by crash/reboot
         for (auto &f : QDir(d.c.dir).entryInfoList({"*.slg.part"}, QDir::Files)) { QString fin = f.absoluteFilePath().chopped(5); QFile::rename(f.absoluteFilePath(), fin); d.ev("recovered interrupted session " + fin); }
-        d.ev(QString("daemon start: probe %1s/%2s, onset %3/%4 min, still_std %5, wake_std %6, stop %7/%8 min, rate %9")
-             .arg(d.c.probeIntervalS).arg(d.c.probeLenS).arg(d.c.onsetMinNight).arg(d.c.onsetMinDay).arg(d.c.stillStd).arg(d.c.wakeStd).arg(d.c.stopActiveMin).arg(d.c.stopWindowMin).arg(d.c.rate));
+        d.ev(QString("daemon start: probe %1s/%2s, onset %3/%4 min, still_std %5, wake_std %6, stop %7/%8 min, rate %9, gyro %10, night %11")
+             .arg(d.c.probeIntervalS).arg(d.c.probeLenS).arg(d.c.onsetMinNight).arg(d.c.onsetMinDay).arg(d.c.stillStd).arg(d.c.wakeStd).arg(d.c.stopActiveMin).arg(d.c.stopWindowMin).arg(d.c.rate).arg(d.c.gyro ? 1 : 0).arg(d.c.nightMode ? 1 : 0));
         d.st = (!d.c.ignoreCharger && onCharger()) ? Daemon::CHARGING : Daemon::IDLE;
         d.startTicks(); d.status();
         QObject::connect(&sn, &QSocketNotifier::activated, [&] { char ch; (void)!::read(sigFd[1], &ch, 1); d.shutdown(); app.quit(); });
