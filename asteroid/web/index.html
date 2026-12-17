@@ -86,7 +86,12 @@ function hms(t) { const d = new Date(t * 1000); return hm(t) + ':' + String(d.ge
 async function j(url, opt) { const r = await fetch(url, opt); const x = await r.json(); if (!r.ok) throw new Error(x.error || r.status); return x; }
 
 async function loadOverview(keepSel=true) {
-  state.ov = await j('/api/sessions');
+  const ov = await j('/api/sessions');
+  const sig = JSON.stringify([ov.sessions, ov.logs, ov.counts]);
+  if (keepSel && sig === state.ovSig && state.tab !== 'logs') { state.ov = ov; return; }
+  state.ovSig = sig;
+  state.ov = ov;
+  if (keepSel) state.detail = {};
   $('#dir').textContent = state.ov.dir;
   $('#sync').style.display = state.ov.sync_available ? '' : 'none';
   const ss = state.ov.sessions;
@@ -273,7 +278,8 @@ class TimeChart {
   constructor(cv, group, spec) {
     this.cv = cv; this.g = group; this.s = spec; this.tip = cv.parentElement.querySelector('.tip');
     this.pad = { l: 40, r: 10, t: 8, b: 20 };
-    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(cv);
+    this.lastW = -1;
+    this.ro = new ResizeObserver(() => this.onResize()); this.ro.observe(cv);
     this.on = {};
     const addL = (ev, fn, opt) => { cv.addEventListener(ev, fn, opt); this.on[ev] = [fn, opt]; };
     addL('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(); const f = (e.clientX - r.left - this.pad.l) / this.pw(); const t = this.g.v0 + f * (this.g.v1 - this.g.v0); const k = Math.exp(e.deltaY * 0.0015); let span = (this.g.v1 - this.g.v0) * k; span = Math.max(60, Math.min(span, this.g.t1 - this.g.t0)); let v0 = t - f * span; this.setView(v0, v0 + span); }, { passive: false });
@@ -287,12 +293,17 @@ class TimeChart {
     this.draw();
   }
   destroy() { this.ro.disconnect(); window.removeEventListener('mousemove', this.mv); window.removeEventListener('mouseup', this.mu); }
+  // only redraw when the CSS width really changed; never react to our own bitmap/height writes
+  onResize() { const w = this.cv.clientWidth; if (w === this.lastW) return; this.lastW = w; this.schedule(); }
+  schedule() { if (this.raf) return; this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
   pw() { return this.cv.clientWidth - this.pad.l - this.pad.r; }
-  setView(v0, v1) { const span = v1 - v0; if (v0 < this.g.t0) { v0 = this.g.t0; v1 = v0 + span; } if (v1 > this.g.t1) { v1 = this.g.t1; v0 = v1 - span; } this.g.v0 = Math.max(v0, this.g.t0); this.g.v1 = Math.min(v1, this.g.t1); this.g.members.forEach(c => c.draw()); }
+  setView(v0, v1) { const span = v1 - v0; if (v0 < this.g.t0) { v0 = this.g.t0; v1 = v0 + span; } if (v1 > this.g.t1) { v1 = this.g.t1; v0 = v1 - span; } this.g.v0 = Math.max(v0, this.g.t0); this.g.v1 = Math.min(v1, this.g.t1); this.g.members.forEach(c => c.schedule()); }
   draw() {
-    const cv = this.cv, dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = parseInt(cv.getAttribute('height')) || 150;
+    const cv = this.cv, dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = +(cv.dataset.h || (cv.dataset.h = parseInt(cv.getAttribute('height')) || 150));
     if (!W) return;
-    cv.style.height = H + 'px'; cv.width = W * dpr; cv.height = H * dpr;
+    this.lastW = W;
+    if (cv.style.height !== H + 'px') cv.style.height = H + 'px';
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     const p = this.pad, top = p.t, bot = H - p.b, left = p.l, right = W - p.r;
     const X = t => left + (t - this.g.v0) / (this.g.v1 - this.g.v0) * (right - left);
@@ -326,7 +337,7 @@ class TimeChart {
 function trendChart(cv, ss, labels) {
   const obj = { destroy() { this.ro.disconnect(); } };
   const draw = () => {
-    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220; cv.style.height = H + 'px'; cv.width = W * dpr; cv.height = H * dpr;
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220; if (cv.style.height !== H + 'px') cv.style.height = H + 'px'; if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
     const L = 40, R = 10, T = 10, B = 22, n = ss.length, bw = (W - L - R) / Math.max(n, 1);
     const maxH = Math.max(8, ...ss.map(s => s.duration_h || 0));
@@ -341,7 +352,8 @@ function trendChart(cv, ss, labels) {
     line('breathing_median', 40, C.br);
     ctx.fillStyle = C.axis; ctx.textAlign = 'right'; ctx.fillText(maxH.toFixed(0) + 'h', L - 5, T + 8); ctx.fillText('0', L - 5, H - B);
   };
-  obj.ro = new ResizeObserver(draw); obj.ro.observe(cv); draw();
+  let lastW = -1, raf = 0;
+  obj.ro = new ResizeObserver(() => { const w = cv.clientWidth; if (w === lastW) return; lastW = w; if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }); obj.ro.observe(cv); draw();
   cv.parentElement.querySelector('.t').insertAdjacentHTML('beforeend', '<span class="legend"><span><i style="background:#232b33"></i>duration</span><span><i style="background:' + C.ev + '"></i>REI mean (0–20/h)</span><span><i style="background:' + C.br + '"></i>breathing (0–40 bpm)</span></span>');
   return obj;
 }
