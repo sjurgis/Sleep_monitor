@@ -5,7 +5,7 @@ set -e
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 APPDIR="$HOME/Library/Application Support/asteroid-sleep-monitor"
 mkdir -p "$APPDIR" "$HOME/SleepLogs" "$HOME/Library/LaunchAgents"
-cp "$SRC/analysis/analyze.py" "$SRC/mac/sleeplog-sync.sh" "$APPDIR/"
+cp "$SRC/analysis/analyze.py" "$SRC/analysis/make_last_result.py" "$SRC/mac/sleeplog-sync.sh" "$APPDIR/"
 chmod +x "$APPDIR/sleeplog-sync.sh"
 PYBIN="${PYBIN:-$(command -v python3)}"
 [ -x "$APPDIR/venv/bin/python" ] || "$PYBIN" -m venv "$APPDIR/venv"

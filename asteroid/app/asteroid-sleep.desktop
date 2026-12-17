@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Categories=Applications;
+Exec=asteroid-sleep
+Icon=asteroid-sleep
+Name=Sleep
+X-Asteroid-Center-Color=#000000
+X-Asteroid-Outer-Color=#000000

@@ -53,3 +53,12 @@ See the header comment of `asteroid/logger/sleeplogd.cpp` (SLG v2: 64-byte heade
 ## License
 
 AGPL-3.0, same as upstream (see LICENSE). Hayano et al. method re-implemented from the paper's description.
+
+## On-watch app "Sleep" (`asteroid/app`)
+
+Pure-black, understated monitor. Shows the logger state from `status.txt` (Idle / Waiting for stillness / Recording since HH:MM,
+elapsed time, battery), storage used, and the last session (start → end, duration, Hayano REI per hour, breathing rate).
+The Mac sync builds `last_result.json` (`analysis/make_last_result.py`) and pushes it to `/home/ceres/sleeplog/last_result.json`.
+Built as a plain Qt 6 Quick executable (QQuickView, like AsteroidApp) using `org.asteroid.controls` from the watch;
+launcher entry `/usr/share/applications/asteroid-sleep.desktop`, icon `/usr/share/icons/asteroid/asteroid-sleep.svg` (dark grey moon).
+`tools/install-watch.sh` installs the logger and the app in one run.
